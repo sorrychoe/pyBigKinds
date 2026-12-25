@@ -75,8 +75,6 @@ fig = bk.top_words(df, "중앙일보", show=False)
 fig.savefig("top_words.png")
 ```
 
-![](https://github.com/sorrychoe/pyBigKinds/blob/release/docs/top_words.png)
-
 ## License
 
 [MIT](https://choosealicense.com/licenses/mit/)
