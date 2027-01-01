@@ -23,6 +23,7 @@ def _finish(fig, show):
     if show:
         plt.show()
         return None
+    plt.close(fig)  # drop pyplot's reference so figures do not pile up; fig stays usable
     return fig
 
 

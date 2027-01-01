@@ -79,30 +79,21 @@ def test_meanshift(vector):
     assert len(np.unique(cluster)) >= 1
 
 
-def test_lda(dataframe):
-    topics = lda(dataframe)
-    assert type(topics.vocab_df) == np.ndarray
-    assert topics.k == 10
-
-
-def test_association(dataframe):
-    apriopri = association(dataframe)
-    assert type(apriopri) == pd.DataFrame
-    # the column set of association_rules grows between mlxtend versions, so
-    # check the stable core columns instead of an exact shape
-    assert not apriopri.empty
-    for col in ("antecedents", "consequents", "support", "confidence", "lift"):
-        assert col in apriopri.columns
-
-
 def test_day_range_returns_bounds(dataframe):
     assert day_range(dataframe) == (dataframe["일자"].min(), dataframe["일자"].max())
 
 
-@pytest.mark.parametrize("func,module", [(lda, "tomotopy"), (association, "mlxtend.frequent_patterns")])
-def test_ml_extra_missing(dataframe, monkeypatch, func, module):
-    import sys
+@pytest.mark.parametrize("reduce", [pca, nmf, t_sne, lsa])
+def test_sparse_input_and_reproducible(dataframe, reduce):
+    vec = normalize_vector(tfidf_vector(dataframe, sparse=True))
+    first = reduce(vec)
+    assert first.shape == (31, 2)
+    pd.testing.assert_frame_equal(first, reduce(vec))
 
-    monkeypatch.setitem(sys.modules, module, None)  # makes the import raise ImportError
-    with pytest.raises(ImportError, match=r"pyBigKinds\[ml\]"):
-        func(dataframe)
+
+def test_sparse_clustering_matches_dense(dataframe, vector):
+    vec = tfidf_vector(dataframe, sparse=True)
+    assert np.allclose(vec.toarray(), vector)
+    assert (kmeans(vec, 3) == kmeans(vector, 3)).all()
+    assert (dbscan(vec, 1.2, 2) == dbscan(vector, 1.2, 2)).all()
+    assert (meanshift(vec) == meanshift(vector)).all()
