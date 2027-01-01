@@ -4,163 +4,355 @@ No-code web app for BigKinds data. Run with ``pybigkinds app``.
 Every computation calls a public pyBigKinds function, so anything done here can be
 reproduced in Python code.
 """
-# pylint: disable=C0103, C0116, C2401, W0621  # streamlit script: module-level state is intended
-import importlib.util
+# pylint: disable=C0116, C0413, C2401, R0913, R0917  # callbacks take one argument per input
+import base64
+import functools
 import io
+import threading
+import zipfile
 
-import pandas as pd
-import streamlit as st
+import matplotlib
 
-import pyBigKinds as bk
+matplotlib.use("Agg")  # callbacks run in server threads, where GUI backends fail
 
-st.set_page_config(page_title="PyBigKinds", layout="wide")
+import dash_ag_grid as dag  # noqa: E402
+import plotly.express as px  # noqa: E402
+from dash import Dash, Input, Output, State, ctx, dcc, html, no_update  # noqa: E402
+from dash.exceptions import PreventUpdate  # noqa: E402
 
+import pyBigKinds as bk  # noqa: E402
 
-@st.cache_data(show_spinner="파일을 읽는 중...")
-def load(files):
-    """files: tuple of (name, bytes). Returns (merged df, per-file row counts)."""
-    frames, counts = [], []
-    for name, data in files:
-        buf = io.BytesIO(data)
-        buf.name = name
-        df = bk.read_bigkinds(buf)  # validates columns and names the bad file
-        frames.append(df)
-        counts.append({"파일": name, "기사": len(df)})
-    return bk.read_bigkinds(frames), pd.DataFrame(counts)
+# ponytail: one dataset per process, since the app is a local single-user tool;
+# key this by session id if it is ever hosted for several users.
+STATE = {"data": None}
+PLOT_LOCK = threading.Lock()  # pyplot is not thread-safe
+
+app = Dash(__name__, title="PyBigKinds", update_title="계산 중...")
 
 
-def csv_button(df, file_name, key):
+# ---------- helpers ----------
+def selected(presses):
+    """The loaded articles, limited to `presses` (none selected = all)."""
+    df = STATE["data"]
+    if df is None:
+        raise PreventUpdate
+    return df[df["언론사"].isin(presses)].reset_index(drop=True) if presses else df
+
+
+def message(text):
+    return html.P(text, role="alert", style={"color": "#b00020"})
+
+
+def show_errors(func):
+    """Shows a ValueError (too few articles, no keywords, ...) in place of the result."""
+    @functools.wraps(func)
+    def wrapper(*args):
+        try:
+            return func(*args)
+        except ValueError as e:
+            return message(f"분석할 수 없습니다: {e}")
+    return wrapper
+
+
+def data_uri(data, mime):
+    return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+
+def table(df, file_name):
     # utf-8-sig so Excel opens Korean text correctly
-    st.download_button(
-        "CSV 다운로드", df.to_csv(index=False).encode("utf-8-sig"), file_name, "text/csv", key=key,
-    )
+    return html.Div([
+        dag.AgGrid(
+            rowData=df.to_dict("records"),
+            columnDefs=[{"field": c} for c in df.columns],
+            defaultColDef={"filter": True, "flex": 1},
+        ),
+        html.A(
+            "CSV 다운로드",
+            href=data_uri(df.to_csv(index=False).encode("utf-8-sig"), "text/csv"),
+            download=file_name,
+        ),
+    ])
 
 
-def figure(fig, file_name, key):
-    st.pyplot(fig)
+def image(draw, file_name, alt):
+    """Renders the Figure returned by `draw()` as an image with a PNG download link."""
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=200, bbox_inches="tight")
-    st.download_button("PNG 다운로드", buf.getvalue(), file_name, "image/png", key=key)
+    with PLOT_LOCK:
+        draw().savefig(buf, format="png", dpi=200, bbox_inches="tight")
+    src = data_uri(buf.getvalue(), "image/png")
+    return html.Div([
+        html.Img(src=src, alt=alt, style={"width": "100%"}),
+        html.Br(),
+        html.A("PNG 다운로드", href=src, download=file_name),
+    ])
 
 
-# ---------- sidebar: data ----------
-st.sidebar.title("PyBigKinds")
-uploads = st.sidebar.file_uploader(
-    "BigKinds xlsx (여러 개 가능)", type="xlsx", accept_multiple_files=True,
-)
-
-if uploads:
-    try:
-        data, counts = load(tuple((f.name, f.getvalue()) for f in uploads))
-    except ValueError as e:
-        st.sidebar.error(str(e))
-        st.stop()
-    st.session_state["data"] = data
-    st.sidebar.dataframe(counts, hide_index=True)
-    st.sidebar.caption(
-        f"병합 {len(data):,}건 · 중복 제거 {int(counts['기사'].sum()) - len(data):,}건"
+# ---------- layout ----------
+def field(label, component, component_id):
+    return html.Div(
+        [html.Label(label, htmlFor=component_id), component], style={"margin": "12px 0"},
     )
 
-if "data" not in st.session_state:
-    st.title("BigKinds 뉴스 데이터 분석")
-    st.info("왼쪽에서 BigKinds에서 내려받은 xlsx 파일을 올려주세요. 20,000건이 넘으면 기간을 나눠 여러 파일로 올리면 됩니다.")
-    st.stop()
 
-data = st.session_state["data"]
-presses = sorted(data["언론사"].dropna().unique())
-chosen = st.sidebar.multiselect("언론사 필터", presses, default=presses)
-df = data[data["언론사"].isin(chosen)].reset_index(drop=True)
-if df.empty:
-    st.warning("선택된 언론사가 없습니다.")
-    st.stop()
+def number(component_id, value, low, high, step):
+    return dcc.Input(
+        id=component_id, type="number", value=value, min=low, max=high, step=step,
+    )
 
-buf = io.BytesIO()
-df.to_excel(buf, index=False)
-st.sidebar.download_button("병합 데이터 xlsx", buf.getvalue(), "bigkinds_merged.xlsx")
-csv_button(df, "bigkinds_merged.csv", "merged_csv")
 
-has_ml = all(importlib.util.find_spec(m) for m in ("tomotopy", "mlxtend"))
-overview, keywords, tfidf_tab, cluster, topic = st.tabs(
-    ["개요", "키워드", "TF-IDF", "군집·차원축소", "토픽·연관"],
+SIDEBAR = html.Div(
+    [
+        html.H2("PyBigKinds"),
+        dcc.Upload(
+            "BigKinds xlsx 선택 또는 끌어놓기 (여러 개 가능)",
+            id="upload",
+            multiple=True,
+            accept=".xlsx",
+            style={"border": "1px dashed #888", "borderRadius": "6px", "padding": "20px"},
+        ),
+        dcc.Loading(html.Div(id="status")),
+        html.Div(
+            [
+                field(
+                    "언론사 필터",
+                    dcc.Dropdown(id="presses", multi=True, placeholder="전체 언론사"),
+                    "presses",
+                ),
+                html.P("현재 선택된 기사 내려받기"),
+                html.Button("xlsx", id="save-xlsx"),
+                html.Button("CSV", id="save-csv"),
+                dcc.Loading(dcc.Download(id="download")),
+            ],
+            id="filters",
+            hidden=True,
+        ),
+    ],
+    style={"width": "280px", "flexShrink": 0},
 )
 
-# ---------- overview ----------
-with overview:
+KEYWORDS_TAB = [
+    dcc.Checklist(
+        [{"label": "기사 내 중복 키워드는 한 번만 세기", "value": "unique"}],
+        ["unique"],
+        id="per-doc",
+    ),
+    dcc.Loading(html.Div(id="keywords")),
+    field("언론사별 시각화", dcc.Dropdown(id="press", clearable=False), "press"),
+    field("상위 단어 수", dcc.Slider(5, 100, 5, value=25, id="top-n"), "top-n"),
+    dcc.Loading(html.Div(id="press-figures")),
+]
+
+CLUSTER_TAB = [
+    field("군집 방법", dcc.RadioItems(["K-means", "DBSCAN"], "K-means", id="method"), "method"),
+    html.Div(field("군집 수 (k)", number("k", 3, 2, 50, 1), "k"), id="kmeans-options"),
+    html.Div(
+        [
+            field("eps", number("eps", 0.5, 0.01, 10, 0.01), "eps"),
+            field("min_samples", number("min-samples", 5, 1, 100, 1), "min-samples"),
+        ],
+        id="dbscan-options",
+        hidden=True,
+    ),
+    field("차원축소", dcc.RadioItems(["PCA", "t-SNE"], "PCA", id="reducer"), "reducer"),
+    html.Button("실행", id="run-cluster"),
+    dcc.Loading(html.Div(id="cluster")),
+]
+
+app.layout = html.Div(
+    [
+        dcc.Store(id="version"),  # changes on every upload, so each tab recomputes
+        SIDEBAR,
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.H1("BigKinds 뉴스 데이터 분석"),
+                        html.P(
+                            "왼쪽에서 BigKinds에서 내려받은 xlsx 파일을 올려주세요. 20,000건이 넘으면 "
+                            "기간을 나눠 받은 여러 파일을 한꺼번에 선택하면 됩니다.",
+                        ),
+                    ],
+                    id="intro",
+                ),
+                html.Div(
+                    dcc.Tabs(
+                        [
+                            dcc.Tab(dcc.Loading(html.Div(id="overview")), label="개요"),
+                            dcc.Tab(KEYWORDS_TAB, label="키워드"),
+                            dcc.Tab(dcc.Loading(html.Div(id="tfidf")), label="TF-IDF"),
+                            dcc.Tab(CLUSTER_TAB, label="군집·차원축소"),
+                        ],
+                    ),
+                    id="tabs",
+                    hidden=True,
+                ),
+            ],
+            style={"flex": 1, "minWidth": 0},
+        ),
+    ],
+    style={"display": "flex", "gap": "32px", "padding": "16px", "fontFamily": "sans-serif"},
+)
+
+
+# ---------- data ----------
+@app.callback(
+    Output("status", "children"),
+    Output("version", "data"),
+    Output("presses", "options"),
+    Output("presses", "value"),
+    Output("filters", "hidden"),
+    Output("tabs", "hidden"),
+    Output("intro", "hidden"),
+    Input("upload", "contents"),
+    State("upload", "filename"),
+    State("version", "data"),
+    prevent_initial_call=True,
+)
+def load(contents, names, version):
+    if not contents:
+        raise PreventUpdate
+    frames, lines = [], []
+    for name, content in zip(names, contents):
+        buf = io.BytesIO(base64.b64decode(content.split(",", 1)[1]))
+        buf.name = name
+        try:
+            frames.append(bk.read_bigkinds(buf))  # validates columns and names the bad file
+        except (ValueError, KeyError, zipfile.BadZipFile) as e:
+            text = str(e) if name in str(e) else f"{name}: xlsx 파일을 읽을 수 없습니다 ({e})"
+            return message(text), *[no_update] * 6
+        lines.append(html.Li(f"{name}: {len(frames[-1]):,}건"))
+    data = bk.read_bigkinds(frames)
+    if data.empty:
+        return message("파일에 기사가 없습니다."), *[no_update] * 6
+
+    STATE["data"] = data
+    removed = sum(map(len, frames)) - len(data)
+    status = [html.Ul(lines), html.P(f"병합 {len(data):,}건 · 중복 제거 {removed:,}건")]
+    presses = sorted(data["언론사"].dropna().unique())
+    return status, (version or 0) + 1, presses, [], False, False, True
+
+
+@app.callback(
+    Output("download", "data"),
+    Input("save-xlsx", "n_clicks"),
+    Input("save-csv", "n_clicks"),
+    State("presses", "value"),
+    prevent_initial_call=True,
+)
+def save(_xlsx, _csv, presses):
+    df = selected(presses)
+    if ctx.triggered_id == "save-xlsx":
+        return dcc.send_data_frame(df.to_excel, "bigkinds_merged.xlsx", index=False)
+    return dcc.send_bytes(df.to_csv(index=False).encode("utf-8-sig"), "bigkinds_merged.csv")
+
+
+# ---------- tabs ----------
+@app.callback(
+    Output("overview", "children"), Input("version", "data"), Input("presses", "value"),
+)
+@show_errors
+def overview(_version, presses):
+    df = selected(presses)
     first, last = bk.day_range(df)
-    st.metric("기간", f"{first} ~ {last}")
     counter = bk.press_counter(df)
-    st.bar_chart(counter.set_index("언론사"))
-    st.dataframe(counter, hide_index=True)
-    csv_button(counter, "press_counter.csv", "press_csv")
+    return [
+        html.H3(f"기간: {first} ~ {last}"),
+        dcc.Graph(figure=px.bar(counter, x="언론사", y="기사")),
+        table(counter, "press_counter.csv"),
+    ]
 
-# ---------- keywords ----------
-with keywords:
-    per_doc = st.checkbox("기사 내 중복 키워드는 한 번만 세기", value=True)
-    freq = bk.keyword_dataframe_no_duplicated(df) if per_doc else bk.keyword_dataframe(df)
-    st.dataframe(freq, hide_index=True)
-    csv_button(freq, "keywords.csv", "kw_csv")
 
-    press = st.selectbox("언론사별 시각화", sorted(df["언론사"].unique()))
-    top_n = st.slider("상위 단어 수", 5, 100, 25)
-    left, right = st.columns(2)
-    with left:
-        figure(bk.top_words(df, press, top_n=top_n, show=False), "top_words.png", "top_png")
-    with right:
-        figure(bk.keywords_wordcloud(df, press, show=False), "wordcloud.png", "wc_png")
+@app.callback(
+    Output("keywords", "children"),
+    Input("version", "data"),
+    Input("presses", "value"),
+    Input("per-doc", "value"),
+)
+@show_errors
+def keywords(_version, presses, per_doc):
+    count = bk.keyword_dataframe_no_duplicated if per_doc else bk.keyword_dataframe
+    return table(count(selected(presses)), "keywords.csv")
 
-# ---------- tf-idf ----------
-with tfidf_tab:
-    scores = bk.tfidf(df)
-    st.dataframe(scores, hide_index=True)
-    csv_button(scores, "tfidf.csv", "tfidf_csv")
 
-# ---------- clustering ----------
-with cluster:
-    method = st.radio("군집 방법", ["K-means", "DBSCAN"], horizontal=True)
-    if method == "K-means":
-        k = st.number_input("군집 수 (k)", 2, 50, 3)
-    else:
-        eps = st.number_input("eps", 0.01, 10.0, 0.5)
-        min_samples = st.number_input("min_samples", 1, 100, 5)
-    reducer = st.radio("차원축소", ["PCA", "t-SNE"], horizontal=True)
+@app.callback(
+    Output("press", "options"),
+    Output("press", "value"),
+    Input("version", "data"),
+    Input("presses", "value"),
+)
+def press_options(_version, presses):
+    options = sorted(selected(presses)["언론사"].dropna().unique())
+    return options, options[0] if options else None
 
-    if st.button("실행", key="run_cluster"):
-        vec = bk.normalize_vector(bk.tfidf_vector(df))
-        labels = bk.kmeans(vec, int(k)) if method == "K-means" else bk.dbscan(vec, eps, int(min_samples))
-        points = bk.pca(vec) if reducer == "PCA" else bk.t_sne(vec, learning_rate=100)
-        points["군집"] = labels
-        figure(bk.scatterplot(points, "군집", show=False), "cluster.png", "cluster_png")
-        result = df[["일자", "언론사", "제목"]].assign(군집=labels)
-        st.dataframe(result, hide_index=True)
-        csv_button(result, "clusters.csv", "cluster_csv")
 
-# ---------- topic / association ----------
-with topic:
-    if not has_ml:
-        st.info("이 탭은 추가 설치가 필요합니다: `pip install \"pyBigKinds[ml]\"`")
-    else:
-        st.subheader("LDA 토픽 모델링")
-        topics_k = st.number_input("토픽 수", 2, 50, 10)
-        if st.button("LDA 실행", key="run_lda"):
-            model = bk.lda(df, k=int(topics_k))
-            table = pd.DataFrame(
-                {
-                    f"토픽 {i}": [w for w, _ in model.get_topic_words(i, top_n=10)]
-                    for i in range(model.k)
-                },
-            )
-            st.dataframe(table, hide_index=True)
-            csv_button(table, "lda_topics.csv", "lda_csv")
+@app.callback(
+    Output("press-figures", "children"),
+    Input("version", "data"),
+    Input("press", "value"),
+    Input("top-n", "value"),
+)
+@show_errors
+def press_figures(_version, press, top_n):
+    if not press:
+        raise PreventUpdate
+    # top_words() matches partial names; filter first so only this outlet is counted
+    df = selected([press])
+    return html.Div(
+        [
+            image(
+                lambda: bk.top_words(df, press, top_n=top_n, show=False),
+                "top_words.png", f"{press} 상위 {top_n}개 단어 막대그래프",
+            ),
+            image(
+                lambda: bk.keywords_wordcloud(df, press, show=False),
+                "wordcloud.png", f"{press} 키워드 워드클라우드",
+            ),
+        ],
+        style={"display": "grid", "gridTemplateColumns": "1fr 1fr", "gap": "16px"},
+    )
 
-        st.subheader("연관 규칙")
-        support = st.slider("최소 지지도 (min_support)", 0.05, 1.0, 0.5)
-        if st.button("연관 규칙 실행", key="run_assoc"):
-            try:
-                rules = bk.association(df, min_support=support)
-            except ValueError as e:
-                st.warning(str(e))
-            else:
-                for col in ("antecedents", "consequents"):
-                    rules[col] = rules[col].map(lambda s: ", ".join(sorted(s)))
-                st.dataframe(rules, hide_index=True)
-                csv_button(rules, "association.csv", "assoc_csv")
+
+@app.callback(Output("tfidf", "children"), Input("version", "data"), Input("presses", "value"))
+@show_errors
+def tfidf(_version, presses):
+    return table(bk.tfidf(selected(presses)), "tfidf.csv")
+
+
+@app.callback(
+    Output("kmeans-options", "hidden"), Output("dbscan-options", "hidden"), Input("method", "value"),
+)
+def cluster_options(method):
+    return method != "K-means", method != "DBSCAN"
+
+
+@app.callback(
+    Output("cluster", "children"),
+    Input("run-cluster", "n_clicks"),
+    Input("version", "data"),
+    Input("presses", "value"),
+    State("method", "value"),
+    State("k", "value"),
+    State("eps", "value"),
+    State("min-samples", "value"),
+    State("reducer", "value"),
+    prevent_initial_call=True,
+)
+@show_errors
+def cluster(_clicks, _version, presses, method, k, eps, min_samples, reducer):
+    if ctx.triggered_id != "run-cluster":
+        return None  # the articles changed, so the old result no longer applies
+    if None in ((k,) if method == "K-means" else (eps, min_samples)):
+        return message("군집 설정값이 비어 있거나 허용 범위를 벗어났습니다.")
+    df = selected(presses)
+    vec = bk.normalize_vector(bk.tfidf_vector(df, sparse=True))
+    labels = bk.kmeans(vec, k) if method == "K-means" else bk.dbscan(vec, eps, min_samples)
+    points = bk.pca(vec) if reducer == "PCA" else bk.t_sne(vec)
+    points["군집"] = labels
+    result = df[["일자", "언론사", "제목"]].assign(군집=labels)
+    return [
+        image(
+            lambda: bk.scatterplot(points, "군집", show=False),
+            "cluster.png", f"{method} 군집 {reducer} 산점도",
+        ),
+        table(result, "clusters.csv"),
+    ]

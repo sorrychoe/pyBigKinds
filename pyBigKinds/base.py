@@ -1,6 +1,13 @@
 # pylint: disable=C0301
 
+import numpy as np
 import pandas as pd
+from scipy import sparse
+
+
+def _is_matrix(vec):
+    """True for the vector inputs the analysis functions accept (ndarray or scipy sparse)."""
+    return isinstance(vec, np.ndarray) or sparse.issparse(vec)
 
 
 def header_remover(df):
@@ -29,6 +36,8 @@ def keyword_list(df):
     """
     Converts the '키워드' column of a DataFrame to a list or returns a list as-is if the input is already a list or Series.
 
+    Missing keywords (articles without any) become empty strings, so the result keeps one item per article.
+
     Parameters:
     df (pandas.DataFrame or pandas.Series or list): The input data containing keywords.
 
@@ -39,9 +48,9 @@ def keyword_list(df):
     TypeError: If the input is not a pandas DataFrame, Series, or list.
     """
     if isinstance(df, pd.DataFrame):
-        return df["키워드"].values.tolist()
-    elif isinstance(df, pd.Series):
-        return df.values.tolist()
+        df = df["키워드"]
+    if isinstance(df, pd.Series):
+        return df.astype(object).where(df.notna(), "").tolist()
     elif isinstance(df, list):
         return df
     else:
@@ -51,6 +60,8 @@ def keyword_list(df):
 def keyword_parser(text_list):
     """
     Parses and splits a list of keywords into individual words by separating them based on commas.
+
+    Empty keywords are dropped; an empty string yields an empty list.
 
     Parameters:
     text_list (list): A list of strings where each string contains keywords separated by commas.
@@ -66,7 +77,7 @@ def keyword_parser(text_list):
         news_key = []
         for word in text_list:
             if isinstance(word, str):
-                word = word.split(",")
+                word = [w for w in word.split(",") if w.strip()]
                 news_key.append(word)
             else:
                 raise ValueError("input list is not valid format")
@@ -142,8 +153,7 @@ def counter_to_dataframe(key_words):
     TypeError: If the input is not a dictionary.
     """
     if isinstance(key_words, dict):
-        word_df = pd.DataFrame(key_words.items())
-        word_df.columns = ["단어", "빈도"]
+        word_df = pd.DataFrame(list(key_words.items()), columns=["단어", "빈도"])
         word_df = word_df.sort_values(["빈도"], ascending=False).reset_index(
             drop=True,
         )

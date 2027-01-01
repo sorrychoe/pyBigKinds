@@ -35,6 +35,4 @@ __all__ = [
     "kmeans",
     "dbscan",
     "meanshift",
-    "lda",
-    "association",
 ]

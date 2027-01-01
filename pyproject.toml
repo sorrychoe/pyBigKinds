@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,27 +8,26 @@ dynamic = ["version"]
 description = "BigKinds Data Analysis Toolkit for python"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "Sorrychoe" }]
 keywords = ["Journalism", "Preprocessing-data", "Text-mining", "BigKinds", "No-code"]
 dependencies = [
     "matplotlib>=3.5.3",
     "pandas>=2,<3",
     "wordcloud>=1.8.2.2",
-    "scikit-learn>=1.0.0,<2",
+    "scikit-learn>=1.5,<2",
     "openpyxl>=3.1.2",
+    "scipy>=1.8",
 ]
 
 [project.scripts]
 pybigkinds = "pyBigKinds.__main__:main"
 
 [project.optional-dependencies]
-ml = [
-    "tomotopy>=0.14.0",
-    "mlxtend>=0.22.0,<0.24",
+app = [
+    "dash>=4,<5",
+    "dash-ag-grid>=33",
 ]
-app = ["streamlit>=1.30"]
-all = ["pyBigKinds[ml,app]"]
 dev = [
     "build>=0.7",
     "flake8>=3.9",

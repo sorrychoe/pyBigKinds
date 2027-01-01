@@ -1,12 +1,12 @@
 # pylint: disable=C0301
 
-import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import Normalizer
 
 from .base import (
+    _is_matrix,
     counter_to_dataframe,
     duplication_remover,
     keyword_list,
@@ -108,7 +108,7 @@ def tfidf(df, col=None):
         raise TypeError("input type is to be have to DataFrame")
 
 
-def tfidf_vector(df):
+def tfidf_vector(df, sparse=False):
     """
     Creates a TF-IDF vector representation of the keywords in the input DataFrame.
 
@@ -116,9 +116,10 @@ def tfidf_vector(df):
 
     Parameters:
     df (pandas.DataFrame): The input DataFrame containing a '키워드' column with keywords.
+    sparse (bool, optional): If True, return a scipy sparse matrix, which needs a fraction of the memory on large exports. Default is False.
 
     Returns:
-    numpy.ndarray: A 2D array where each row corresponds to the TF-IDF vector for the keywords in each row of the DataFrame.
+    numpy.ndarray or scipy.sparse matrix: A 2D array where each row corresponds to the TF-IDF vector for the keywords in each row of the DataFrame.
 
     Raises:
     TypeError: If the input is not a pandas DataFrame.
@@ -131,8 +132,8 @@ def tfidf_vector(df):
                 ("tfidf", TfidfTransformer()),
             ],
         )
-        vec = pipeline.fit_transform(lis).toarray()
-        return vec
+        vec = pipeline.fit_transform(lis)
+        return vec if sparse else vec.toarray()
     else:
         raise TypeError("input type is to be have to DataFrame")
 
@@ -144,16 +145,16 @@ def normalize_vector(vec):
     This function uses the Normalizer from scikit-learn to scale each vector such that the Euclidean norm of each vector becomes 1.
 
     Parameters:
-    vec (numpy.ndarray): A 2D array where each row is a vector to be normalized.
+    vec (numpy.ndarray or scipy.sparse matrix): A 2D array where each row is a vector to be normalized.
 
     Returns:
-    numpy.ndarray: A 2D array with normalized vectors.
+    numpy.ndarray or scipy.sparse matrix: A 2D array with normalized vectors.
 
     Raises:
-    TypeError: If the input is not a numpy ndarray.
+    TypeError: If the input is not a numpy ndarray or scipy sparse matrix.
     """
-    if isinstance(vec, np.ndarray):
+    if _is_matrix(vec):
         vec_nor = Normalizer().fit_transform(vec)
         return vec_nor
     else:
-        raise TypeError("input type is to be have to ndarray")
+        raise TypeError("input type is to be have to ndarray or sparse matrix")

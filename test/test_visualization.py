@@ -38,9 +38,10 @@ def test_show_false_returns_figure(dataframe, monkeypatch):
     def fail():
         raise AssertionError("plt.show must not be called")
 
+    plt.close("all")
     monkeypatch.setattr(plt, "show", fail)
     assert isinstance(top_words(dataframe, "경향", show=False), Figure)
     assert isinstance(keywords_wordcloud(dataframe, "경향신문", show=False), Figure)
     points = pd.DataFrame({"component 0": [0, 1], "component 1": [1, 0], "g": [0, 1]})
     assert isinstance(scatterplot(points, "g", show=False), Figure)
-    plt.close("all")
+    assert not plt.get_fignums()  # returned figures are not kept alive by pyplot

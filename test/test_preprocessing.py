@@ -46,3 +46,15 @@ def test_normalize_vector(dataframe):
     vector = tfidf_vector(dataframe)
     normal = normalize_vector(vector)
     assert normal.shape == vector.shape
+
+
+def test_articles_without_keywords(dataframe):
+    df = dataframe.copy()
+    df.loc[0, "키워드"] = None
+    assert len(keyword_parser(keyword_list(df))) == len(df)
+    assert "" not in set(keyword_dataframe(df)["단어"])
+    assert not tfidf(df).empty
+    # rows stay aligned with the articles, so cluster labels can be joined back
+    assert tfidf_vector(df).shape[0] == len(df)
+    df["키워드"] = None
+    assert keyword_dataframe_no_duplicated(df).empty
